@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-11-16",
+  "updated": "2026-12-09",
   "rules": [
     {
       "id": "onedrive-logs",
@@ -15,7 +15,28 @@
         "onedrive-paused"
       ],
       "note": "OneDrive 每上传一个文件都会写日志；keystore 和设置文件不在此列。",
-      "regenerates": true
+      "regenerates": true,
+      "onlyWhen": "onedrive-installed"
+    },
+    {
+      "id": "onedrive-leftover",
+      "name": "OneDrive 卸载后的残留",
+      "level": "safe",
+      "category": "cloud",
+      "onlyWhen": "onedrive-uninstalled",
+      "paths": [
+        "~/Library/Group Containers/UBF8T346G9.OneDriveSyncClientSuite",
+        "~/Library/Containers/com.microsoft.OneDrive-mac",
+        "~/Library/Containers/com.microsoft.OneDrive-mac.FileProvider",
+        "~/Library/Containers/com.microsoft.OneDrive-mac.FinderSync",
+        "~/Library/Containers/com.microsoft.OneDriveLauncher"
+      ],
+      "action": "delete",
+      "preconditions": [
+        "onedrive-uninstalled"
+      ],
+      "note": "OneDrive 已经卸载，这些是它留下的内部数据库、日志和缓存；云端的文件不受影响。以后重装 OneDrive 会重新下载。Office 共用的那一小份（OfficeOneDriveSyncIntegration）不在其中。",
+      "cloneInflated": true
     },
     {
       "id": "uv-cache",
@@ -285,7 +306,8 @@
         "~/Library/CloudStorage/OneDrive-个人/projects/*/{.build,node_modules,.venv}"
       ],
       "action": "none",
-      "note": "这些零碎文件会引发 OneDrive 日志风暴。它们在 OneDrive 里，删除会同时删掉云端那份，App 暂不提供删除。"
+      "note": "这些零碎文件会引发 OneDrive 日志风暴。它们在 OneDrive 里，删除会同时删掉云端那份，App 暂不提供删除。",
+      "onlyWhen": "onedrive-installed"
     },
     {
       "id": "onedrive-local",
@@ -296,7 +318,8 @@
         "~/Library/CloudStorage/OneDrive-个人"
       ],
       "action": "none",
-      "note": "在这里删除，云端也会一起删掉。要省空间，请在 Finder 里右键「释放空间」。"
+      "note": "在这里删除，云端也会一起删掉。要省空间，请在 Finder 里右键「释放空间」。",
+      "onlyWhen": "onedrive-installed"
     },
     {
       "id": "onedrive-dbfs",
@@ -307,7 +330,8 @@
         "~/Library/Group Containers/UBF8T346G9.OneDriveSyncClientSuite/.Dbfs.*"
       ],
       "action": "none",
-      "cloneInflated": true
+      "cloneInflated": true,
+      "onlyWhen": "onedrive-installed"
     },
     {
       "id": "voicestudio-data",

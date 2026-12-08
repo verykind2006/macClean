@@ -113,6 +113,10 @@ enum Prechecks {
                     || runningApp(bundleID: "com.microsoft.OneDrive") != nil {
                     return .confirm("我已经在 OneDrive 菜单里「暂停同步」了")
                 }
+            case "onedrive-uninstalled":
+                if OneDriveState.installedNow() {
+                    return .blocked("这台 Mac 上还装着 OneDrive（或正在运行），它的内部数据不能删")
+                }
             case "codex-stopped":
                 if item.action == .codexTrim, let path = item.path {
                     // VACUUM 需要一份和数据库差不多大的临时空间

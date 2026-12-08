@@ -86,6 +86,14 @@ struct ConfirmView: View {
             }
             .padding(28)
 
+            if model.snapshotsAtConfirm > 0 {
+                Banner(symbol: "clock.arrow.circlepath", color: Theme.warn,
+                       title: "这台 Mac 有 \(model.snapshotsAtConfirm) 个 Time Machine 本地快照",
+                       text: "快照拍下之后删掉的文件，空间仍被快照占着。删完可用空间可能不会马上增加，要等快照被删掉（系统通常 24 小时内自动清理）。详情见体检里的「本地快照」。")
+                    .padding(.horizontal, 28)
+                    .padding(.bottom, 16)
+            }
+
             MaybeScroll {
                 VStack(alignment: .leading, spacing: 20) {
                     ForEach([CleanAction.delete, .trash, .command, .codexTrim], id: \.self) { action in
@@ -366,10 +374,16 @@ struct ResultView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if r.freed < r.estimated / 2 && r.trashed < r.estimated / 2 && !r.dryRun && r.estimated > 0 {
-                        Text("实际释放比估计少，常见原因是 APFS 克隆：几份文件共用同一块磁盘空间，统计时被重复计算了。")
-                            .font(.system(size: Theme.small + 1))
-                            .foregroundStyle(Theme.ink2)
-                            .fixedSize(horizontal: false, vertical: true)
+                        if r.snapshots > 0 {
+                            Banner(symbol: "clock.arrow.circlepath", color: Theme.warn,
+                                   title: "删掉的东西还被 \(r.snapshots) 个 Time Machine 本地快照占着",
+                                   text: "文件已经删了，但快照拍下时它们还在，空间要等快照被删掉才回来（系统通常 24 小时内自动清理）。正在备份时别手动删快照；其他情况见体检里的「本地快照」。")
+                        } else {
+                            Text("实际释放比估计少，常见原因是 APFS 克隆：几份文件共用同一块磁盘空间，统计时被重复计算了。")
+                                .font(.system(size: Theme.small + 1))
+                                .foregroundStyle(Theme.ink2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
                 .padding(28)

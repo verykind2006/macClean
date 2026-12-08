@@ -22,6 +22,8 @@ struct RunReport: Sendable {
     let startedAt: Date
     let dryRun: Bool
     var logPath: String?
+    /// 执行完时这台 Mac 上的 Time Machine 本地快照个数（有快照时删了空间不会马上回来）
+    var snapshots: Int = 0
 
     var freed: Int64 { after.free - before.free }
     /// 估计腾出的本机空间（外接盘上的不算，单独在 estimatedExternal）
@@ -98,7 +100,8 @@ enum RunLog {
 
         var lines = [
             "macClean 运行记录 \(Fmt.time(r.startedAt))  \(machine)\(r.dryRun ? "（演练，没有真正删除）" : "")",
-            "可用空间（df）：\(Fmt.bytes(r.before.free)) → \(Fmt.bytes(r.after.free))，实际释放 \(Fmt.bytes(r.freed))",
+            "可用空间（df）：\(Fmt.bytes(r.before.free)) → \(Fmt.bytes(r.after.free))，实际释放 \(Fmt.bytes(r.freed))"
+                + (r.snapshots > 0 ? "（有 \(r.snapshots) 个 Time Machine 本地快照，删掉的空间要等快照删除后才回来）" : ""),
             "估计（本机硬盘）：\(Fmt.bytes(r.estimated))；其中移到废纸篓 \(Fmt.bytes(r.trashed))"
                 + (r.estimatedExternal > 0 ? "；另有外接盘上的 \(Fmt.bytes(r.estimatedExternal))，不影响本机空间" : ""),
             "成功 \(r.doneCount) · 失败 \(r.failedCount) · 跳过 \(r.skippedCount)",

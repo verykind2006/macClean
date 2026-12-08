@@ -39,7 +39,7 @@ final class AppModel {
         rulesDir = res
         do {
             let data = try Data(contentsOf: URL(fileURLWithPath: res + "/rules.json"))
-            rules = try JSONDecoder().decode(RuleFile.self, from: data).rules
+            rules = try JSONDecoder().decode(RuleFile.self, from: data).rules.filter { OneDriveState.applies($0) }
         } catch {
             loadError = "rules.json 读取失败：\(error)"
             return
@@ -250,8 +250,12 @@ final class AppModel {
             .map { CheckedItem(item: $0, check: Prechecks.check($0)) }
         acknowledged = []
         report = nil
+        snapshotsAtConfirm = LocalSnapshots.list().count
         stage = .confirm
     }
+
+    /// 打开确认页时有几个本地快照（确认页据此提醒「删了空间不会马上回来」）
+    var snapshotsAtConfirm = 0
 
     func recheck() {
         checked = checked.map { CheckedItem(item: $0.item, check: Prechecks.check($0.item)) }
@@ -277,6 +281,7 @@ final class AppModel {
         try? await Task.sleep(for: .seconds(dryRun ? 0 : 2))
         var r = RunReport(results: results, before: before, after: DiskInfo.current(),
                           startedAt: started, dryRun: dryRun)
+        r.snapshots = LocalSnapshots.list().count
         r.logPath = RunLog.write(r, machine: machineName)
         report = r
         disk = r.after

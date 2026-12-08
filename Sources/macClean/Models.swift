@@ -31,6 +31,8 @@ struct Rule: Codable, Identifiable, Sendable {
     let cloneInflated: Bool?
     /// 额外核对，如 "onedrive-copy"：核对视频是否已在 OneDrive
     var verify: String? = nil
+    /// 只在某种情况下才适用，如 "onedrive-installed" / "onedrive-uninstalled"；不满足时这条规则不出现
+    var onlyWhen: String? = nil
 }
 
 struct RuleFile: Codable {

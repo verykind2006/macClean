@@ -108,6 +108,7 @@ enum Precondition {
     static func label(_ key: String) -> String {
         switch key {
         case "onedrive-paused": "删前先暂停 OneDrive 同步"
+        case "onedrive-uninstalled": "删前再确认 OneDrive 已卸载"
         case "app-not-running": "删前先退出相关应用"
         case "codex-stopped": "删前先停掉 Codex 后台服务"
         default: key

@@ -30,7 +30,34 @@ enum Detectors {
     static let heavyDirNames: Set<String> = [".build", ".xcbuild", "node_modules", ".venv", "venv", "DerivedData", "__pycache__", ".next", ".gradle"]
 
     static func runAll() -> [Finding] {
-        [oneDriveLogStorm(), oneDriveClutter()] + oneDriveChurnAndUsage()
+        // 本地快照每台机器都查；OneDrive 卸载了，日志风暴、零碎文件、变动和本机占用这几项就没有意义
+        var out = [localSnapshots()]
+        if OneDriveState.installed { out += [oneDriveLogStorm(), oneDriveClutter()] + oneDriveChurnAndUsage() }
+        return out
+    }
+
+    // MARK: 0. Time Machine 本地快照
+
+    /// 2026-12-09：首次备份时拍的本地快照扣着约 150G（含 OneDrive 搬家删掉的 135G、App 删掉的 53G），
+    /// df 前后一点没变，App 却没说为什么。系统给的「可清除」估算也严重偏小，所以这里不报大小。
+    static func localSnapshots() -> Finding {
+        let snaps = LocalSnapshots.list()
+        guard let oldest = snaps.min() else {
+            return Finding(id: "snapshots", title: "Time Machine 本地快照", severity: .ok,
+                           summary: "没有本地快照：删掉的东西会马上腾出空间。",
+                           headline: "没有", symbol: "clock.arrow.circlepath", short: "本地快照")
+        }
+        var f = Finding(id: "snapshots", title: "Time Machine 本地快照", severity: .warn,
+                        summary: "有 \(snaps.count) 个本地快照，最早的拍于 \(Fmt.time(oldest))。拍快照之后删掉的文件，空间仍被快照占着：删东西后可用空间可能不会马上增加。",
+                        headline: "\(snaps.count) 个 · 删了不会马上见效", symbol: "clock.arrow.circlepath", short: "本地快照")
+        f.details = snaps.sorted().map { "快照：\(LocalSnapshots.name($0))（\(Fmt.time($0))）" }
+        f.advice = [
+            "Time Machine 通常会在 24 小时内自动清掉旧的本地快照，空间不够时也会先回收它们",
+            "正在备份时别删：备份要从快照里读数据，删了会中断",
+            "确定不需要了，可以在「终端」里删除（需要管理员密码），删前删后用 df -h / 对比",
+        ]
+        f.copyCommand = snaps.sorted().map { "sudo tmutil deletelocalsnapshots \(LocalSnapshots.name($0))" }.joined(separator: "\n")
+        return f
     }
 
     // MARK: 1. OneDrive 日志风暴
@@ -301,4 +328,31 @@ struct ScanSnapshot: Codable {
     }
 
     static func signed(_ b: Int64) -> String { (b >= 0 ? "+" : "−") + Fmt.bytes(abs(b)) }
+}
+
+/// Time Machine 本地快照（tmutil listlocalsnapshots 不需要管理员权限）
+enum LocalSnapshots {
+    static func list() -> [Date] {
+        let r = Shell.run("/usr/bin/tmutil", ["listlocalsnapshots", "/"])
+        return r.status == 0 ? parse(r.output) : []
+    }
+
+    /// 从 com.apple.TimeMachine.2026-12-08-232509.local 这样的行里取出时间
+    static func parse(_ text: String) -> [Date] {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd-HHmmss"
+        return text.split(separator: "\n").compactMap { line in
+            guard let r = line.range(of: #"\d{4}-\d{2}-\d{2}-\d{6}"#, options: .regularExpression) else { return nil }
+            return f.date(from: String(line[r]))
+        }
+    }
+
+    /// tmutil deletelocalsnapshots 要的参数
+    static func name(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd-HHmmss"
+        return f.string(from: d)
+    }
 }

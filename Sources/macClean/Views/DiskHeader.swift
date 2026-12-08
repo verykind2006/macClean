@@ -60,7 +60,7 @@ struct DiskHeader: View {
             CapacityBar(total: d.total, used: d.used, reclaim: reclaim)
 
             HStack(spacing: 26) {
-                Legend(color: Theme.barUsed, text: "已用 \(Fmt.bytes(d.used - reclaim))")
+                Legend(color: Theme.barUsed, text: reclaim > 0 ? "其余已用 \(Fmt.bytes(d.used - reclaim))" : "已用 \(Fmt.bytes(d.used))")
                 if reclaim > 0 {
                     Legend(color: Theme.barReclaim, text: "其中可以删（估计）\(Fmt.bytes(reclaim))")
                 }

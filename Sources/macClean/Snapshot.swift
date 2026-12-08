@@ -94,7 +94,12 @@ enum SelfTest {
         let dir = Paths.home + "/Library/Caches/macClean-selftest"
         try? fm.removeItem(atPath: dir)
         try? fm.createDirectory(atPath: dir + "/a/b", withIntermediateDirectories: true)
-        for f in ["a/b/x.txt", "c.txt", "d.txt"] { fm.createFile(atPath: "\(dir)/\(f)", contents: Data("hi".utf8)) }
+        for f in ["a/b/x.txt", "c.txt"] { fm.createFile(atPath: "\(dir)/\(f)", contents: Data("hi".utf8)) }
+        // 「移到废纸篓」会真的进 ~/.Trash：用独特的名字和内容，测完只清掉自己放进去的
+        let trashName = "macClean-selftest-d.txt", trashMark = "macClean-selftest"
+        fm.createFile(atPath: dir + "/" + trashName, contents: Data(trashMark.utf8))
+        let trashDir = Paths.home + "/.Trash"
+        let trashBefore = Set((try? fm.contentsOfDirectory(atPath: trashDir)) ?? [])
 
         let rule = Rule(id: "selftest", name: "自检", level: .safe, category: nil, paths: [], exclude: nil,
                         action: .delete, command: nil, olderThanDays: nil, preconditions: nil, apps: nil,
@@ -113,8 +118,8 @@ enum SelfTest {
         expect("直接删除文件", o1.isDone && !fm.fileExists(atPath: dir + "/c.txt"))
         let o2 = Executor.execute(item(dir + "/a", .delete), dryRun: false)
         expect("直接删除目录", o2.isDone && !fm.fileExists(atPath: dir + "/a"))
-        let o3 = Executor.execute(item(dir + "/d.txt", .trash), dryRun: false)
-        expect("移到废纸篓", o3.isDone && !fm.fileExists(atPath: dir + "/d.txt"))
+        let o3 = Executor.execute(item(dir + "/" + trashName, .trash), dryRun: false)
+        expect("移到废纸篓", o3.isDone && !fm.fileExists(atPath: dir + "/" + trashName))
         let o4 = Executor.execute(item(dir + "/nope.txt", .delete), dryRun: false)
         expect("不存在的路径被跳过", { if case .skipped = o4 { true } else { false } }())
 
@@ -140,6 +145,49 @@ enum SelfTest {
             expect("拒绝 \(Paths.display(p))：\(Guards.deletionBlock(p) ?? "（没有拒绝！）")",
                    skipped && Guards.deletionBlock(p) != nil && (!existed || fm.fileExists(atPath: p)))
         }
+        // OneDrive 装着 / 卸载后：内部数据的保护、规则的显示（只读，不删任何东西）
+        let odGroup = Paths.home + "/Library/Group Containers/UBF8T346G9.OneDriveSyncClientSuite"
+        if OneDriveState.installed {
+            expect("OneDrive 装着：内部数据受保护", Guards.protectionReason(odGroup + "/.Dbfs.x") != nil)
+        } else {
+            expect("OneDrive 已卸载：残留不再受保护", Guards.protectionReason(odGroup + "/.Dbfs.x") == nil)
+            if fm.fileExists(atPath: odGroup) {
+                expect("OneDrive 已卸载：残留目录能通过删除前检查", Guards.deletionBlock(odGroup) == nil)
+            }
+        }
+        expect("OneDrive 已卸载：同步目录仍然受保护",
+               Guards.protectionReason(Paths.home + "/Library/CloudStorage/OneDrive-个人/a.txt") != nil)
+        var onlyIn = rule; onlyIn.onlyWhen = "onedrive-installed"
+        var onlyOut = rule; onlyOut.onlyWhen = "onedrive-uninstalled"
+        var unknown = rule; unknown.onlyWhen = "什么条件"
+        expect("规则适用条件：装着时只显示 OneDrive 那一套",
+               OneDriveState.applies(onlyIn, installed: true) && !OneDriveState.applies(onlyOut, installed: true))
+        expect("规则适用条件：卸载后只显示残留那一套",
+               !OneDriveState.applies(onlyIn, installed: false) && OneDriveState.applies(onlyOut, installed: false))
+        expect("规则适用条件：没写条件的都显示、不认识的条件不显示",
+               OneDriveState.applies(rule, installed: true) && OneDriveState.applies(rule, installed: false)
+               && !OneDriveState.applies(unknown, installed: false))
+        if let res = Bundle.main.resourcePath,
+           let data = try? Data(contentsOf: URL(fileURLWithPath: res + "/rules.json")),
+           let all = try? JSONDecoder().decode(RuleFile.self, from: data).rules {
+            let known: Set<String?> = [nil, "onedrive-installed", "onedrive-uninstalled"]
+            expect("rules.json：适用条件都认识", all.allSatisfy { known.contains($0.onlyWhen) })
+            expect("rules.json：前提条件都有说明",
+                   all.flatMap { $0.preconditions ?? [] }.allSatisfy { Precondition.label($0) != $0 })
+            let leftover = all.first { $0.id == "onedrive-leftover" }
+            expect("rules.json：OneDrive 残留规则删前要再确认已卸载",
+                   leftover?.preconditions?.contains("onedrive-uninstalled") == true
+                   && leftover?.onlyWhen == "onedrive-uninstalled")
+        } else {
+            expect("rules.json 能读出来", false)
+        }
+        if OneDriveState.installedNow() {
+            let r = Rule(id: "t", name: "t", level: .safe, category: nil, paths: [], exclude: nil,
+                         action: .delete, command: nil, olderThanDays: nil, preconditions: ["onedrive-uninstalled"], apps: nil,
+                         note: nil, regenerates: nil, cloneInflated: nil)
+            let it = PlanItem(id: odGroup, rule: r, path: odGroup, size: 1, action: .delete)
+            expect("OneDrive 装着时残留规则被拦下", Prechecks.check(it).isBlocked)
+        }
         // 命令类：用一条无害的命令验证执行和输出
         let cmdRule = Rule(id: "selftest-cmd", name: "自检命令", level: .safe, category: nil, paths: [], exclude: nil,
                            action: .command, command: "echo macClean-ok", olderThanDays: nil, preconditions: nil, apps: nil,
@@ -153,6 +201,9 @@ enum SelfTest {
         let badItem = PlanItem(id: "rule:selftest-bad", rule: badRule, path: nil, size: 0, action: .command)
         expect("找不到的命令被拦下", Prechecks.check(badItem).isBlocked)
         // 体检解析
+        let snaps = LocalSnapshots.parse("Snapshots for disk /:\ncom.apple.TimeMachine.2026-12-08-232509.local\ncom.apple.TimeMachine.2026-12-09-013000.local\n")
+        expect("本地快照：解析 tmutil 的输出", snaps.count == 2 && LocalSnapshots.name(snaps[0]) == "2026-12-08-232509")
+        expect("本地快照：没有快照时为空", LocalSnapshots.parse("Snapshots for disk /:\n").isEmpty)
         expect("解析 FilesToUpload", Detectors.number(after: "FilesToUpload = ", in: "a\nFilesToUpload = 103390\nb") == 103390)
 
         // Codex 数据库整理：只在传入的副本上测（--codex-copy <路径>）
@@ -209,6 +260,18 @@ enum SelfTest {
         let tr = ClutterFix.execute(nm, root: proj)
         expect("整理：node_modules 移到废纸篓", tr.outcome.isDone && !fm.fileExists(atPath: proj + "/web/node_modules")
                && fm.fileExists(atPath: proj + "/web/package.json"))
+        // 清掉这两项测试放进废纸篓的东西：只认新出现的、名字和内容都对得上的
+        let added = Set((try? fm.contentsOfDirectory(atPath: trashDir)) ?? []).subtracting(trashBefore)
+        var leftover = 0
+        for n in added {
+            let p = trashDir + "/" + n
+            let mine = (n.hasPrefix("macClean-selftest-d") && (try? String(contentsOfFile: p, encoding: .utf8)) == trashMark)
+                || (n.hasPrefix("node_modules") && (try? String(contentsOfFile: p + "/pkg/index.js", encoding: .utf8)) == "x"
+                    && ((try? fm.contentsOfDirectory(atPath: p)) ?? []) == ["pkg"])
+            if mine { if (try? fm.removeItem(atPath: p)) == nil { leftover += 1 } }
+        }
+        expect("自检不在废纸篓里留下测试文件", leftover == 0
+               && !Set((try? fm.contentsOfDirectory(atPath: trashDir)) ?? []).contains(where: { $0.hasPrefix("macClean-selftest-d") && !trashBefore.contains($0) }))
         // git：造 30 个松散对象，gc 后应该打包
         sh("cd '\(proj)/web' && git init -q && for i in $(seq 1 30); do echo $i > f$i; done && git add . && git -c user.name=t -c user.email=t@t commit -qm t")
         let (before, _) = Detectors.looseObjects(proj + "/web/.git/objects")

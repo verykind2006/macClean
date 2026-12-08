@@ -21,7 +21,7 @@ struct HealthSection: View {
                     .foregroundStyle(Theme.ink)
                 if model.isChecking {
                     ProgressView().controlSize(.small)
-                    Text("正在检查 OneDrive 和项目目录…")
+                    Text(OneDriveState.installed ? "正在检查 OneDrive 和项目目录…" : "正在检查…")
                         .font(.system(size: Theme.body))
                         .foregroundStyle(Theme.ink2)
                 } else {
