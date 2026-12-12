@@ -19,7 +19,7 @@ struct ActionBar: View {
                     .foregroundStyle(Theme.ink2)
             }
             Spacer()
-            Button("清空选择") { model.selected.removeAll() }
+            Button("清空选择") { model.selected.removeAll(); model.pickedDirs.removeAll() }
                 .buttonStyle(LargeSecondaryButtonStyle())
             Button {
                 model.prepareConfirm()

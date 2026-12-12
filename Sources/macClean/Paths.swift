@@ -68,13 +68,13 @@ enum Paths {
     }
 
     /// /dev/disk3s5、/dev/disk3s1s1 → disk3；不是 /dev/diskN 的（网络盘等）原样返回
-    private static func container(_ dev: String) -> String {
+    static func container(_ dev: String) -> String {
         guard dev.hasPrefix("/dev/disk") else { return dev }
         let rest = dev.dropFirst("/dev/disk".count)
         return "disk" + rest.prefix { $0.isNumber }
     }
 
-    private static let homeContainer: String? = mountInfo(home).map { container($0.0) }
+    static let homeContainer: String? = mountInfo(home).map { container($0.0) }
 
     static func matches(_ name: String, pattern: String) -> Bool {
         fnmatch(pattern, name, 0) == 0

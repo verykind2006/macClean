@@ -9,6 +9,8 @@ enum Snapshot {
         let base = path.replacingOccurrences(of: ".png", with: "")
         model.monitor.start()
         await model.scan()
+        await model.localMapTask?.value
+        render(LocalUsageSection().padding(32), model: model, width: 1180, to: base + "-local.png")
         while model.monitor.samples < 4 { try? await Task.sleep(for: .milliseconds(300)) }
         for m in Metric.allCases {
             render(MonitorSection(initialOpen: m).padding(32), model: model, width: 1180, to: base + "-monitor-\(m.rawValue).png")
@@ -53,6 +55,37 @@ enum Snapshot {
         model.acknowledged = Set(model.requiredAcks)
         await model.execute(dryRun: true)
         render(RunSheet(), model: model, width: 900, to: base + "-result.png")
+        exit(0)
+    }
+
+    /// 只渲染磁盘占用两块：本机前十目录 + 外接盘（分析第一块外接盘）。不跑规则扫描。
+    static func runDisk(model: AppModel, to path: String) async {
+        let base = path.replacingOccurrences(of: ".png", with: "")
+        model.mapLocal()
+        render(ExternalDisksSection().padding(32), model: model, width: 1180, to: base + "-ext-before.png")
+        await model.localMapTask?.value
+        if let t = model.localTree {
+            print("本机：统计到 \(Fmt.bytes(t.size))，\(t.files) 个文件，\(t.unreadable) 个无权读，用时 \(Int(t.seconds)) 秒；数据卷已用 \(Fmt.bytes(model.dataVolume?.used ?? 0))")
+            for i in t.top(0) { print("  \(Fmt.bytes(t.nodes[i].size))\t\(DiskMap.display(t.nodes[i].path))") }
+            print("  云盘目录：", t.skipped.map { DiskMap.display(t.nodes[$0].path) })
+        }
+        render(LocalUsageSection().padding(32), model: model, width: 1180, to: base + "-local.png")
+        // 家目录这一层：勾一个能删的（只勾不删），看勾选框、操作栏和确认页
+        let homeData = DiskMap.dataRoot + Paths.home
+        if let t = model.localTree, let h = t.trail(to: homeData)?.last {
+            if let i = t.top(h, 10).first(where: { DiskMap.pickBlock(t.nodes[$0]) == nil }) { model.togglePick(t.nodes[i]) }
+            render(LocalUsageSection(startAt: homeData).padding(32), model: model, width: 1180, to: base + "-local-home.png")
+            render(ActionBar().padding(.top, 20), model: model, width: 1180, to: base + "-bar.png")
+            model.prepareConfirm()
+            render(RunSheet(), model: model, width: 900, to: base + "-confirm.png")
+            model.stage = nil
+        }
+        if let pick = CommandLine.arguments.firstIndex(of: "--disk").map({ CommandLine.arguments[$0 + 1] }),
+           let v = model.externalDisks.first(where: { $0.name == pick }) {
+            await model.mapExternal(v)
+            if let t = model.externalTrees[v.mount] { print("\(v.name)：\(Fmt.bytes(t.size))，\(t.files) 个文件，用时 \(Int(t.seconds)) 秒") }
+            render(ExternalDisksSection(initialOpen: v.mount).padding(32), model: model, width: 1180, to: base + "-ext.png")
+        }
         exit(0)
     }
 
@@ -306,7 +339,50 @@ enum SelfTest {
         if let ext = (try? fm.contentsOfDirectory(atPath: "/Volumes"))?.first(where: { Paths.externalVolume("/Volumes/" + $0) != nil }) {
             try? fm.createSymbolicLink(atPath: dir + "/ext", withDestinationPath: "/Volumes/" + ext)
             expect("外接盘：经软链接认出 \(ext)", Paths.externalVolume(dir + "/ext") == ext)
+            let extRule = Rule(id: "selftest-ext", name: "自检", level: .safe, category: nil, paths: [dir + "/ext"],
+                               exclude: nil, action: .delete, command: nil, olderThanDays: nil, preconditions: nil,
+                               apps: nil, note: nil, regenerates: nil, cloneInflated: nil)
+            let er = Scanner.scan(extRule, decisions: [])
+            expect("外接盘：规则扫描时不自动统计，标成未分析",
+                   er.items.count == 1 && er.items[0].pending && er.items[0].size == 0 && er.pendingItems.count == 1)
         }
+
+        // 本机目录统计：大小向上汇总、硬链接只算一次、读不了的目录不把统计弄乱、云盘目录不进去
+        let tree = dir + "/tree"
+        try? fm.createDirectory(atPath: tree + "/a/deep/er", withIntermediateDirectories: true)
+        try? fm.createDirectory(atPath: tree + "/b", withIntermediateDirectories: true)
+        try? fm.createDirectory(atPath: tree + "/locked/x", withIntermediateDirectories: true)
+        try? fm.createDirectory(atPath: tree + "/cloud", withIntermediateDirectories: true)
+        let mb = Data(repeating: 7, count: 1 << 20)
+        fm.createFile(atPath: tree + "/a/deep/er/f1", contents: mb)
+        fm.createFile(atPath: tree + "/b/f2", contents: mb + mb)
+        fm.createFile(atPath: tree + "/cloud/f3", contents: mb)
+        try? fm.linkItem(atPath: tree + "/b/f2", toPath: tree + "/b/f2-link")
+        chmod(tree + "/locked", 0)
+        let t = DiskMap.walk(tree, maxDepth: 2, skip: [tree + "/cloud"])
+        chmod(tree + "/locked", 0o755)
+        func node(_ p: String) -> DirNode? { t.nodes.first { $0.path == tree + p } }
+        let a = node("/a")?.size ?? 0, b = node("/b")?.size ?? 0
+        expect("目录统计：深层大小汇总到上级（a ≈ 1 MB）", a >= 1 << 20 && a < 2 << 20)
+        expect("目录统计：硬链接只算一次（b ≈ 2 MB）", b >= 2 << 20 && b < 3 << 20)
+        expect("目录统计：读不了的目录记一笔，根的大小仍然对", t.unreadable >= 1 && t.size >= a + b && t.size < a + b + (1 << 20))
+        expect("目录统计：只记到 maxDepth 层", node("/a/deep") != nil && node("/a/deep/er") == nil)
+        expect("目录统计：云盘目录不进去、标成未统计", node("/cloud")?.skipped == true && (node("/cloud")?.size ?? 0) < 1 << 20)
+        var g = t
+        if let ci = g.nodes.firstIndex(where: { $0.path == tree + "/cloud" }) {
+            g.graft(DiskMap.walk(tree + "/cloud", maxDepth: 1), at: ci)
+            expect("目录统计：点「分析」后补进来，上级一起变大", g.nodes[ci].grafted && g.size >= t.size + (1 << 20))
+        }
+        expect("目录统计：面包屑能找到路径", t.trail(to: tree + "/a/deep").map { $0.count } == 3)
+        func dn(_ p: String) -> DirNode { DirNode(path: DiskMap.dataRoot + p, size: 1, parent: 0, depth: 1) }
+        expect("勾选删除：家目录、~/Library、/Applications、/System 勾不上",
+               DiskMap.pickBlock(dn(Paths.home)) != nil && DiskMap.pickBlock(dn(Paths.home + "/Library")) != nil
+               && DiskMap.pickBlock(dn("/Applications")) != nil && DiskMap.pickBlock(dn("/System/Library")) != nil)
+        expect("勾选删除：OneDrive、iCloud 云盘、.claude 勾不上",
+               DiskMap.pickBlock(dn(Paths.home + "/Library/CloudStorage/OneDrive-个人")) != nil
+               && DiskMap.pickBlock(dn(Paths.home + "/Library/Mobile Documents")) != nil
+               && DiskMap.pickBlock(dn(Paths.home + "/.claude")) != nil)
+        expect("勾选删除：家目录里的普通目录可以勾", DiskMap.pickBlock(dn(tree + "/b")) == nil)
 
         // 演练不删
         fm.createFile(atPath: dir + "/e.txt", contents: Data("hi".utf8))

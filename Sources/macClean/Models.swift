@@ -56,19 +56,21 @@ struct DecisionFile: Codable {
 struct MatchedItem: Identifiable, Sendable {
     var id: String { path }
     let path: String
-    let size: Int64
+    var size: Int64
     let modified: Date?
-    let unreadable: Int
+    var unreadable: Int
     /// 用户决定保留（整项）
-    let keep: Decision?
+    var keep: Decision?
     /// 这一项里面有用户决定保留的子路径
-    let containsKept: Decision?
+    var containsKept: Decision?
     /// 代码写死的保护原因（OneDrive、.git 等），有值就绝不会删
     let protection: String?
     /// 额外说明（如 Codex 数据库总大小）
     var info: String? = nil
     /// 实际所在的外接盘名（路径中间经过软链接时会落到别的盘上）；nil = 本机硬盘
     var volume: String? = nil
+    /// 在外接盘上、还没统计大小（外接盘不自动分析，要用户点「分析」）
+    var pending = false
 }
 
 struct RuleResult: Identifiable, Sendable {
@@ -88,6 +90,8 @@ struct RuleResult: Identifiable, Sendable {
     var externalSize: Int64 { items.filter { $0.volume != nil }.reduce(0) { $0 + $1.size } }
     /// 涉及的外接盘名，如 ["fast-01"]
     var externalVolumes: [String] { Array(Set(items.compactMap(\.volume))).sorted() }
+    /// 外接盘上还没分析的
+    var pendingItems: [MatchedItem] { items.filter(\.pending) }
     var keptSize: Int64 { totalSize - cleanableSize }
     var unreadable: Int { items.reduce(0) { $0 + $1.unreadable } }
     var isEmpty: Bool { items.isEmpty }

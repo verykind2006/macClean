@@ -49,6 +49,12 @@ struct MainContent: View {
             MonitorSection()
             DiskHeader()
 
+            // 第一步：本机硬盘最大的 10 个目录；第二步：外接盘只提示，点了才分析
+            if model.localTree != nil || model.localMapping {
+                LocalUsageSection()
+            }
+            ExternalDisksSection()
+
             if let err = model.loadError {
                 Banner(symbol: "exclamationmark.octagon.fill", color: Level.never.color,
                        title: "规则没有载入", text: err)

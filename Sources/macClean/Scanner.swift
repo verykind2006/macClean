@@ -22,30 +22,43 @@ enum Scanner {
                 let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
                 if rule.action != .codexTrim, let cutoff, let modified, modified > cutoff { continue }
 
-                var (size, unreadable) = allocatedSize(of: url)
-                var info: String? = nil
-                if rule.action == .codexTrim {
-                    let days = rule.olderThanDays ?? 7
-                    if let est = CodexTrim.estimate(path, days: days) {
-                        info = "数据库共 \(Fmt.bytes(size))、\(Fmt.count(est.total)) 个对话；其中 \(Int(days)) 天以前的 \(Fmt.count(est.threads)) 个（内容约 \(Fmt.bytes(est.bytes))）"
-                        size = est.bytes
-                    } else {
-                        info = "数据库共 \(Fmt.bytes(size))；读不出对话统计（可能正被 Codex 锁住）"
-                        size = 0
-                    }
-                }
                 let keep = keptPaths.first { path == $0.0 || path.hasPrefix($0.0 + "/") }?.1
                 let containsKept = keep == nil ? keptPaths.first { $0.0.hasPrefix(path + "/") }?.1 : nil
-                items.append(MatchedItem(
-                    path: path, size: size, modified: modified, unreadable: unreadable,
+                var item = MatchedItem(
+                    path: path, size: 0, modified: modified, unreadable: 0,
                     keep: keep, containsKept: containsKept,
-                    protection: Guards.protectionReason(path), info: info,
-                    volume: Paths.externalVolume(path)))
+                    protection: Guards.protectionReason(path), volume: Paths.externalVolume(path))
+                // 外接盘上的不自动统计：只提示在哪块盘上，用户点「分析」才去数
+                if item.volume != nil { item.pending = true } else { item = measure(item, rule: rule) }
+                items.append(item)
             }
         }
         items.sort { $0.size > $1.size }
         let ruleKeep = decisions.first { $0.ruleId == rule.id }
         return RuleResult(rule: rule, items: items, ruleKeep: ruleKeep)
+    }
+
+    /// 统计一处的大小（Codex 数据库还要估计能整理掉多少）
+    static func measure(_ m: MatchedItem, rule: Rule) -> MatchedItem {
+        var item = m
+        let url = URL(fileURLWithPath: m.path)
+        var (size, unreadable) = allocatedSize(of: url)
+        var info: String? = nil
+        if rule.action == .codexTrim {
+            let days = rule.olderThanDays ?? 7
+            if let est = CodexTrim.estimate(m.path, days: days) {
+                info = "数据库共 \(Fmt.bytes(size))、\(Fmt.count(est.total)) 个对话；其中 \(Int(days)) 天以前的 \(Fmt.count(est.threads)) 个（内容约 \(Fmt.bytes(est.bytes))）"
+                size = est.bytes
+            } else {
+                info = "数据库共 \(Fmt.bytes(size))；读不出对话统计（可能正被 Codex 锁住）"
+                size = 0
+            }
+        }
+        item.size = size
+        item.unreadable = unreadable
+        item.info = info
+        item.pending = false
+        return item
     }
 
     /// 统计实际分配的磁盘大小（不跟随符号链接）。返回 (字节数, 无权读取的数量)

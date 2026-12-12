@@ -74,8 +74,9 @@ struct RuleRow: View {
 
             VStack(alignment: .trailing, spacing: 4) {
                 // 全部在外接盘上时，大数字显示外接盘的量，并写明在哪块盘
-                let onlyExternal = result.totalSize == 0 && result.externalSize > 0
-                Text(Fmt.bytes(onlyExternal ? result.externalSize : result.totalSize))
+                let onlyExternal = result.totalSize == 0 && (result.externalSize > 0 || !result.pendingItems.isEmpty)
+                let unmeasured = onlyExternal && result.externalSize == 0
+                Text(unmeasured ? "未分析" : Fmt.bytes(onlyExternal ? result.externalSize : result.totalSize))
                     .font(.system(size: 25, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(Theme.ink)
@@ -106,7 +107,11 @@ struct RuleRow: View {
         } else if result.keptSize > 0 {
             Pill(text: "其中 \(Fmt.bytes(result.keptSize)) 已决定保留", symbol: "bookmark.fill", color: Theme.keep)
         }
-        if result.externalSize > 0 {
+        if !result.pendingItems.isEmpty {
+            let disks = Array(Set(result.pendingItems.compactMap(\.volume))).sorted().joined(separator: "、")
+            Pill(text: "\(result.pendingItems.count) 处在外接盘 \(disks) 上，展开后点「分析」才统计",
+                 symbol: "externaldrive", color: Theme.keep)
+        } else if result.externalSize > 0 {
             let disks = result.externalVolumes.joined(separator: "、")
             Pill(text: result.totalSize == 0
                     ? "在外接盘 \(disks) 上，不占本机硬盘"
@@ -162,6 +167,29 @@ struct ItemList: View {
                 .background(Theme.well)
                 .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
             }
+            if !result.pendingItems.isEmpty {
+                let n = result.pendingItems.count
+                HStack(spacing: 12) {
+                    Image(systemName: "externaldrive").foregroundStyle(Theme.keep)
+                    Text("有 \(n) 处在外接盘上，不占本机硬盘，没有自动统计")
+                        .font(.system(size: Theme.small))
+                        .foregroundStyle(Theme.ink2)
+                    Spacer()
+                    if result.pendingItems.contains(where: { model.analyzing[$0.path] != nil }) {
+                        ProgressView().controlSize(.small)
+                        Text("分析中").font(.system(size: Theme.small)).foregroundStyle(Theme.ink2)
+                    } else {
+                        Button { Task { await model.measurePending(result.rule.id) } } label: {
+                            Label(n > 1 ? "分析这 \(n) 处" : "分析", systemImage: "magnifyingglass")
+                        }
+                        .buttonStyle(SecondaryButtonStyle())
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
+                .background(Theme.well)
+                .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+            }
             ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                 ItemLine(item: item, result: result)
                     .background(idx.isMultiple(of: 2) ? Theme.well : Theme.card)
@@ -211,7 +239,7 @@ struct ItemLine: View {
                 if item.keep != nil || item.containsKept != nil || item.protection != nil || item.volume != nil {
                     HStack(spacing: 8) {
                         if let v = item.volume {
-                            Pill(text: "在外接盘 \(v) 上", symbol: "externaldrive", color: Theme.keep)
+                            Pill(text: item.pending ? "在外接盘 \(v) 上 · 未分析" : "在外接盘 \(v) 上", symbol: "externaldrive", color: Theme.keep)
                         }
                         if let k = item.keep, !ruleKept {
                             Pill(text: "已决定保留：\(k.note)", symbol: "bookmark.fill", color: Theme.keep)
@@ -232,11 +260,24 @@ struct ItemLine: View {
                     .foregroundStyle(Theme.ink3)
                     .help("最后修改：\(Fmt.time(m))")
             }
-            Text(Fmt.bytes(item.size))
-                .font(.system(size: Theme.body, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(Theme.ink)
-                .frame(minWidth: 92, alignment: .trailing)
+            if item.pending {
+                if model.analyzing[item.path] != nil {
+                    ProgressView().controlSize(.small).frame(minWidth: 92, alignment: .trailing)
+                } else {
+                    Button { Task { await model.measurePending(result.rule.id, paths: [item.path]) } } label: {
+                        Label("分析", systemImage: "magnifyingglass")
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
+                    .help("在外接盘上，不占本机硬盘；点了才统计大小")
+                    .frame(minWidth: 92, alignment: .trailing)
+                }
+            } else {
+                Text(Fmt.bytes(item.size))
+                    .font(.system(size: Theme.body, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.ink)
+                    .frame(minWidth: 92, alignment: .trailing)
+            }
             // 命令类规则只能整条保留；「不能动」的不需要保留
             if result.rule.level != .never && !result.isCommand && result.ruleKeep == nil {
                 let keptHere = item.keep.map { $0.path.map(Paths.expand) == item.path } ?? false

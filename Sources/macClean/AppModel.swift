@@ -44,6 +44,7 @@ final class AppModel {
             loadError = "rules.json 读取失败：\(error)"
             return
         }
+        refreshVolumes()
         do { decisions = try DecisionStore.load() }
         catch { loadError = "保留清单读取失败（\(Paths.display(DecisionStore.path))）：\(error)" }
     }
@@ -80,7 +81,7 @@ final class AppModel {
         do { try DecisionStore.save(decisions) }
         catch { loadError = "保留清单保存失败：\(error)" }
         results = results.map { Scanner.apply(decisions, to: $0) }
-        selected = selected.intersection(Set(results.flatMap(\.planItems).map(\.id)))
+        selected = selected.intersection(Set(results.flatMap(\.planItems).map(\.id)).union(pickedDirs.keys))
     }
 
     // MARK: 扫描（只读）
@@ -99,6 +100,8 @@ final class AppModel {
         let decisions = self.decisions
         findings = []
         isChecking = true
+        // 先排本机硬盘的占用（前十目录）；外接盘只列出来，点了才分析
+        mapLocal()
         // 体检和规则扫描同时进行
         let detectorTask = Task.detached(priority: .utility) { Detectors.runAll() }
 
@@ -146,6 +149,89 @@ final class AppModel {
         findings = fs.sorted { $0.severity > $1.severity }
         disk = DiskInfo.current()
         isChecking = false
+    }
+
+    // MARK: 本机硬盘占用（前十目录）与外接盘
+
+    var localTree: DirTree?
+    var localMapping = false
+    var localFiles = 0
+    var dataVolume: VolumeInfo?
+    var systemVolumes: [VolumeInfo] = []
+    var externalDisks: [VolumeInfo] = []
+    /// 外接盘：点「分析」后才有
+    var externalTrees: [String: DirTree] = [:]
+    /// 正在分析的外接盘挂载点 / 云盘目录 → 已统计的文件数
+    var analyzing: [String: Int] = [:]
+    private(set) var localMapTask: Task<Void, Never>?
+
+    func refreshVolumes() {
+        dataVolume = Volumes.data()
+        systemVolumes = Volumes.systemParts()
+        externalDisks = Volumes.external()
+    }
+
+    /// 统计本机数据卷（只读，不跨到外接盘，不进云盘目录）
+    func mapLocal() {
+        guard !localMapping else { return }
+        localMapping = true
+        localFiles = 0
+        refreshVolumes()
+        localMapTask = Task {
+            let tree = await Task.detached(priority: .userInitiated) {
+                DiskMap.walkLocal { n in Task { @MainActor in self.localFiles = n } }
+            }.value
+            localTree = tree
+            dataVolume = Volumes.data()
+            localMapping = false
+        }
+    }
+
+    /// 外接盘：用户点了才分析
+    func mapExternal(_ v: VolumeInfo) async {
+        guard analyzing[v.mount] == nil else { return }
+        analyzing[v.mount] = 0
+        let mount = v.mount
+        let tree = await Task.detached(priority: .userInitiated) {
+            DiskMap.walk(mount, maxDepth: 8) { n in Task { @MainActor in
+                if self.analyzing[mount] != nil { self.analyzing[mount] = n } } }
+        }.value
+        externalTrees[mount] = tree
+        analyzing[mount] = nil
+        refreshVolumes()
+    }
+
+    /// 云盘目录（OneDrive 等）：用户点了才分析，结果补进本机的目录树
+    func mapCloud(node i: Int) async {
+        guard let tree = localTree, i < tree.nodes.count else { return }
+        let path = tree.nodes[i].path
+        guard analyzing[path] == nil else { return }
+        analyzing[path] = 0
+        let depth = max(tree.maxDepth - tree.nodes[i].depth, 1)
+        let sub = await Task.detached(priority: .userInitiated) {
+            DiskMap.walk(path, maxDepth: depth) { n in Task { @MainActor in
+                if self.analyzing[path] != nil { self.analyzing[path] = n } } }
+        }.value
+        localTree?.graft(sub, at: i)
+        analyzing[path] = nil
+    }
+
+    /// 规则里在外接盘上的项：用户点了才统计
+    func measurePending(_ ruleId: String, paths: [String]? = nil) async {
+        guard let r = results.first(where: { $0.rule.id == ruleId }) else { return }
+        let todo = r.items.filter { $0.pending && (paths?.contains($0.path) ?? true) && analyzing[$0.path] == nil }
+        guard !todo.isEmpty else { return }
+        for m in todo { analyzing[m.path] = 0 }
+        let rule = r.rule
+        let done = await Task.detached(priority: .userInitiated) {
+            todo.map { Scanner.measure($0, rule: rule) }
+        }.value
+        for m in todo { analyzing[m.path] = nil }
+        guard let idx = results.firstIndex(where: { $0.rule.id == ruleId }) else { return }
+        let byPath = Dictionary(done.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
+        let cur = results[idx]
+        let items = cur.items.map { byPath[$0.path] ?? $0 }.sorted { $0.size > $1.size }
+        results[idx] = RuleResult(rule: cur.rule, items: items, ruleKeep: cur.ruleKeep)
     }
 
     // MARK: 汇总
@@ -209,8 +295,35 @@ final class AppModel {
         if selected.contains(id) { selected.remove(id) } else { selected.insert(id) }
     }
 
+    /// 在「本机硬盘占用」里勾选的目录：实际路径 → 统计到的大小
+    var pickedDirs: [String: Int64] = [:]
+
+    func togglePick(_ node: DirNode) {
+        let path = DiskMap.realPath(node.path)
+        if selected.contains(path) {
+            selected.remove(path)
+            pickedDirs[path] = nil
+        } else {
+            // 选了上级，下面已选的就不用再单独删
+            for p in pickedDirs.keys where p.hasPrefix(path + "/") { selected.remove(p); pickedDirs[p] = nil }
+            selected.insert(path)
+            pickedDirs[path] = node.size
+        }
+    }
+
+    /// 上级目录已经勾选了
+    func pickedAncestor(of node: DirNode) -> String? {
+        let path = DiskMap.realPath(node.path)
+        return pickedDirs.keys.first { selected.contains($0) && path.hasPrefix($0 + "/") }
+    }
+
     var selectedPlan: [PlanItem] {
-        results.flatMap(\.planItems).filter { selected.contains($0.id) }
+        let ruleItems = results.flatMap(\.planItems).filter { selected.contains($0.id) }
+        let ids = Set(ruleItems.map(\.id))
+        let picked = pickedDirs.filter { selected.contains($0.key) && !ids.contains($0.key) }
+            .map { PlanItem(id: $0.key, rule: DiskMap.pickRule, path: $0.key, size: $0.value, action: .trash) }
+            .sorted { $0.size > $1.size }
+        return ruleItems + picked
     }
 
     var selectedSize: Int64 { selectedPlan.reduce(0) { $0 + $1.size } }
@@ -285,7 +398,9 @@ final class AppModel {
         r.logPath = RunLog.write(r, machine: machineName)
         report = r
         disk = r.after
-        selected.subtract(results.filter { $0.outcome.isDone }.map(\.item.id))
+        let done = results.filter { $0.outcome.isDone }.map(\.item.id)
+        selected.subtract(done)
+        for p in done { pickedDirs[p] = nil }
         stage = .done
     }
 

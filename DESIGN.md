@@ -151,3 +151,15 @@ macClean/                 （OneDrive 里，只放少量文本文件）
 | `node_modules` / `.venv` / `venv` / `.build` / `.xcbuild` | 移到废纸篓，默认不勾，须勾「我知道云端和 MacBook 上会一起删除」 | 不是 `projects/<项目>/<目录>` 这一层；是链接；没有标记（package.json / pyvenv.cfg / Package.swift / .xcbuild 里的 info.plist + Build） |
 
 **这是「OneDrive 目录不能删」的唯一例外**（用户 2026-11-18 决定），只走废纸篓、不用 rm，检查写在 `ClutterFix.trashBlock`；`Guards.deletionBlock` 本身没放宽，常规删除仍然拒绝 OneDrive 里的一切。自检覆盖以上各条。
+
+### 硬盘占用：先排本机，外接盘点了才分析（2026-12-13，v1.6）
+
+用户要求：①先列出本机 SSD 的占用，给出前十目录；②非本机的盘只给提示，必须点了才分析；③本机列出来的目录也可以删，但要先列出来、再确认。界面版式参考 Ant Design Pro（卡片头 + 统计数值 + 面包屑 + 表格 + 操作链接），配色字号沿用本 App 的高可读性主题。
+
+- **本机硬盘占用**（`DiskMap.walkLocal`，点「开始扫描」时和规则扫描同时开始）：用 fts 只读遍历数据卷 `/System/Volumes/Data`，`FTS_PHYSICAL | FTS_XDEV`：不跟随软链接、不跨到外接盘；按 `st_blocks` 统计实际占用，硬链接只算一次；目录大小记到第 10 层，更深的汇总到第 10 层。表格列出当前层最大的 10 个目录，可以「进入」一层层往下看，还有「直接看家目录」。没有权限读的目录：fts 先给一次 `FTS_D`，再以 `FTS_DNR` 返回同一个目录，之后不再给 `FTS_DP`，所以这时也要出栈。
+- **云盘目录**（`~/Library/CloudStorage/*`、`~/Library/Mobile Documents`）不自动进去，因为一列目录就可能让 File Provider 去云端拉取。点「分析」后再统计，结果补进本机的目录树（`DirTree.graft`）。OneDrive 的规则、体检和保护一律保留：这个工具是给所有人用的。
+- **各卷的已用空间**要用 `getattrlist(ATTR_VOL_SPACEUSED)` 取（和 df 一致）。APFS 同一容器里的卷共用空间，statfs 的 blocks − free 是整个容器的已用。系统卷（macOS 系统、启动数据、恢复系统、虚拟内存）单独列一个合计，不能清理。
+- **勾选删除**：表格前面有勾选框，勾上的目录并入底部操作栏，走原来的确认页。规则是 `DiskMap.pickRule`：「要核对」级别，移到废纸篓，删前检查相关应用没在运行。能不能勾由 `DiskMap.pickBlock` 决定，它调用 `Guards.deletionBlock`：只允许家目录里的东西，家目录本身、`~/Library` 这类大目录和受保护的路径都勾不上；云盘目录也勾不上。勾了上级，下级就自动算在里面。
+- **外接盘与网络盘**：只列出名字和已用/可用（statfs 很快，不算分析），点「分析」才遍历；只看，不提供删除。
+- **规则里落在外接盘上的项**（软链接指过去的）：扫描时不统计大小，标成「未分析」，展开卡片后点「分析」才统计（`AppModel.measurePending`）。
+- 调试：`macClean --snapshot-disk <out.png> [--disk <外接盘名>]` 只渲染这两块（几十秒），并演示勾选和确认页（不删除）。
